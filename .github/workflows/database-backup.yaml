@@ -1,0 +1,119 @@
+name: Database Backup
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    name: Backup Railway PostgreSQL
+    runs-on: ubuntu-latest
+    env:
+      RAILWAY_DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate required secret
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${RAILWAY_DATABASE_URL:-}" ]; then
+            echo "::error::Missing required GitHub Actions secret: RAILWAY_DATABASE_URL"
+            exit 1
+          fi
+
+      - name: Install PostgreSQL 18 client
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes curl ca-certificates gnupg
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --dearmor -o /etc/apt/keyrings/postgresql.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/postgresql.gpg] http://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo ${VERSION_CODENAME})-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client-18
+
+      - name: Generate backup timestamp
+        id: backup_meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          timestamp="$(date -u +'%Y-%m-%dT%H%M%SZ')"
+          filename="cop-postgres-${timestamp}.dump"
+          artifact_name="cop-postgres-${timestamp}"
+          backup_path="${RUNNER_TEMP}/${filename}"
+          s3_key="database-backups/production/${timestamp:0:4}/${timestamp:5:2}/${filename}"
+          echo "s3_key=${s3_key}" >> "${GITHUB_OUTPUT}"
+          echo "timestamp=${timestamp}" >> "${GITHUB_OUTPUT}"
+          echo "filename=${filename}" >> "${GITHUB_OUTPUT}"
+          echo "artifact_name=${artifact_name}" >> "${GITHUB_OUTPUT}"
+          echo "backup_path=${backup_path}" >> "${GITHUB_OUTPUT}"
+
+      - name: Create PostgreSQL dump
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/lib/postgresql/18/bin/pg_dump --version
+          /usr/lib/postgresql/18/bin/pg_dump \
+            --dbname "${RAILWAY_DATABASE_URL}" \
+            --format=custom \
+            --no-owner \
+            --no-privileges \
+            --verbose \
+            --file "${{ steps.backup_meta.outputs.backup_path }}"
+
+      - name: Verify backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f "${{ steps.backup_meta.outputs.backup_path }}"
+          test -s "${{ steps.backup_meta.outputs.backup_path }}"
+          /usr/lib/postgresql/18/bin/pg_restore --list "${{ steps.backup_meta.outputs.backup_path }}" > /dev/null
+
+      - name: Upload backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.backup_meta.outputs.artifact_name }}
+          path: ${{ steps.backup_meta.outputs.backup_path }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_S3_REGION_NAME }}
+
+      - name: Upload backup to S3
+        shell: bash
+        env:
+          AWS_STORAGE_BUCKET_NAME: ${{ secrets.AWS_STORAGE_BUCKET_NAME }}
+          BACKUP_PATH: ${{ steps.backup_meta.outputs.backup_path }}
+          S3_KEY: ${{ steps.backup_meta.outputs.s3_key }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AWS_STORAGE_BUCKET_NAME:-}" ]; then
+            echo "::error::Missing required GitHub Actions secret: AWS_STORAGE_BUCKET_NAME"
+            exit 1
+          fi
+          aws s3 cp "${BACKUP_PATH}" "s3://${AWS_STORAGE_BUCKET_NAME}/${S3_KEY}" --only-show-errors
+
+      - name: Clean up temporary dump
+        if: ${{ always() }}
+        shell: bash
+        env:
+          BACKUP_PATH: ${{ steps.backup_meta.outputs.backup_path }}
+        run: |
+          set -euo pipefail
+          if [ -n "${BACKUP_PATH}" ]; then
+            rm -f -- "${BACKUP_PATH}"
+          fi

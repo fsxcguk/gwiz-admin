@@ -12,7 +12,34 @@ from unfold.admin import ModelAdmin
 
 from booking.services import generate_sessions_for_rule, preview_sessions_for_rule
 
-from .models import Booking, ClassSession, FitnessClass, RecurrenceRule
+from .models import (
+    Booking,
+    ClassSession,
+    FitnessClass,
+    MembershipPlan,
+    MembershipPurchase,
+    MembershipReminderLog,
+    MembershipUsage,
+    RecurrenceRule,
+    UserMembership,
+)
+
+
+def _format_user_label(user, guest_name: str = "", guest_email: str = "") -> str:
+    if user:
+        return user.get_full_name() or user.email or "—"
+    if guest_name:
+        return f"Guest: {guest_name}"
+    if guest_email:
+        return f"Guest: {guest_email}"
+    return "Guest"
+
+
+def _format_user_email(user, guest_email: str = "") -> str:
+    if user:
+        return user.email or ""
+    return guest_email or ""
+
 
 # ---------- FitnessClass ---------- #
 
@@ -39,6 +66,7 @@ class FitnessClassAdmin(ModelAdmin):
                 "fields": (
                     ("base_price", "default_duration_minutes"),
                     ("capacity", "is_active"),
+                    "payment_link",
                 ),
             },
         ),
@@ -191,7 +219,7 @@ class RecurrenceRuleAdmin(ModelAdmin):
         """
         rule = get_object_or_404(RecurrenceRule, pk=object_id)
         from_date = date.today()
-        to_date = from_date + timedelta(days=90)
+        to_date = rule.end_date or (from_date + timedelta(days=90))
 
         preview_create, preview_skip = preview_sessions_for_rule(
             rule, from_date, to_date
@@ -223,6 +251,144 @@ class RecurrenceRuleAdmin(ModelAdmin):
             "admin/booking/recurrencerule/generate_sessions_confirm.html",
             context,
         )
+
+
+@admin.register(MembershipPlan)
+class MembershipPlanAdmin(ModelAdmin):
+    list_display = (
+        "name",
+        "price",
+        "plan_type",
+        "included_class_sessions",
+        "included_events",
+        "is_active",
+    )
+    list_filter = ("plan_type", "is_active")
+    search_fields = ("name", "description")
+    readonly_fields = ("created_at", "updated_at")
+    fieldsets = (
+        (
+            "Plan info",
+            {
+                "classes": ("gwiz-card", "gwiz-grid"),
+                "fields": ("name", "description", "plan_type", "is_active"),
+            },
+        ),
+        (
+            "Benefits",
+            {
+                "classes": ("gwiz-card", "gwiz-grid"),
+                "fields": ("included_class_sessions", "included_events"),
+            },
+        ),
+        (
+            "Pricing",
+            {
+                "classes": ("gwiz-card", "gwiz-grid"),
+                "fields": ("price",),
+            },
+        ),
+        (
+            "Meta",
+            {
+                "classes": ("gwiz-card", "gwiz-grid"),
+                "fields": (("created_at", "updated_at"),),
+            },
+        ),
+    )
+
+
+@admin.register(UserMembership)
+class UserMembershipAdmin(ModelAdmin):
+    list_display = (
+        "user",
+        "plan",
+        "status",
+        "remaining_class_sessions",
+        "remaining_events",
+        "starts_at",
+        "expires_at",
+        "next_reset_at",
+    )
+    list_filter = ("status", "plan")
+    search_fields = ("user__email", "user__first_name", "user__last_name", "plan__name")
+    autocomplete_fields = ("user", "plan")
+    readonly_fields = ("next_reset_at", "created_at", "updated_at")
+    fieldsets = (
+        (
+            "Membership",
+            {
+                "classes": ("gwiz-card", "gwiz-grid"),
+                "fields": ("user", "plan", "status"),
+            },
+        ),
+        (
+            "Balances",
+            {
+                "classes": ("gwiz-card", "gwiz-grid"),
+                "fields": ("remaining_class_sessions", "remaining_events"),
+            },
+        ),
+        (
+            "Dates",
+            {
+                "classes": ("gwiz-card", "gwiz-grid"),
+                "fields": ("starts_at", "expires_at", "next_reset_at"),
+            },
+        ),
+        (
+            "Meta",
+            {
+                "classes": ("gwiz-card", "gwiz-grid"),
+                "fields": (("created_at", "updated_at"),),
+            },
+        ),
+    )
+
+
+@admin.register(MembershipUsage)
+class MembershipUsageAdmin(ModelAdmin):
+    list_display = (
+        "membership",
+        "kind",
+        "amount",
+        "reference_id",
+        "reversed",
+        "created_at",
+    )
+    list_filter = ("kind", "reversed")
+    search_fields = ("membership__user__email", "reference_id")
+    readonly_fields = ("created_at",)
+
+
+@admin.register(MembershipPurchase)
+class MembershipPurchaseAdmin(ModelAdmin):
+    list_display = (
+        "user",
+        "plan",
+        "amount",
+        "status",
+        "stripe_payment_intent_id",
+        "created_at",
+    )
+    list_filter = ("status", "plan")
+    search_fields = ("user__email", "plan__name", "stripe_payment_intent_id")
+    readonly_fields = ("created_at", "updated_at")
+
+
+@admin.register(MembershipReminderLog)
+class MembershipReminderLogAdmin(ModelAdmin):
+    list_display = (
+        "membership",
+        "reminder_type",
+        "cycle_reset_at",
+        "email_sent",
+        "whatsapp_sent",
+        "sent_at",
+    )
+    list_filter = ("reminder_type", "email_sent", "whatsapp_sent")
+    search_fields = ("membership__user__email", "membership__plan__name")
+    readonly_fields = ("sent_at",)
 
 
 # ---------- ClassSession ---------- #
@@ -259,7 +425,7 @@ class BookingInline(admin.TabularInline):
         if obj.user:
             full = obj.user.get_full_name()
             return full if full else obj.user.email
-        return "—"
+        return _format_user_label(None, obj.guest_name, obj.guest_email)
 
     user_full_name.short_description = "User"
 
@@ -326,7 +492,10 @@ class ClassSessionAdmin(ModelAdmin):
         qs = qs.annotate(
             _booked_count=Count(
                 "bookings",
-                filter=Q(bookings__status=Booking.STATUS_BOOKED),
+                filter=Q(
+                    bookings__status=Booking.STATUS_BOOKED,
+                    bookings__payment_status__in=Booking.PAYMENT_COUNTED,
+                ),
             )
         )
         return qs
@@ -353,7 +522,10 @@ class ClassSessionAdmin(ModelAdmin):
         # Use the annotated value when present; fall back to a query
         if hasattr(obj, "_booked_count"):
             return obj._booked_count
-        return obj.bookings.filter(status=Booking.STATUS_BOOKED).count()
+        return obj.bookings.filter(
+            status=Booking.STATUS_BOOKED,
+            payment_status__in=Booking.PAYMENT_COUNTED,
+        ).count()
 
     booked_count.short_description = "Booked"
 
@@ -435,8 +607,8 @@ class ClassSessionAdmin(ModelAdmin):
                     session.start_time.strftime("%H:%M") if session.start_time else "",
                     session.end_time.strftime("%H:%M") if session.end_time else "",
                     str(booking.id),
-                    user.get_full_name() or user.email,
-                    user.email,
+                    _format_user_label(user, booking.guest_name, booking.guest_email),
+                    _format_user_email(user, booking.guest_email),
                     booking.get_status_display(),
                     booking.get_attendance_status_display(),
                     booking.get_payment_status_display(),
@@ -660,8 +832,8 @@ class BookingAdmin(admin.ModelAdmin):
             writer.writerow(
                 [
                     str(booking.id),
-                    u.get_full_name() or "",
-                    u.email,
+                    _format_user_label(u, booking.guest_name, booking.guest_email),
+                    _format_user_email(u, booking.guest_email),
                     s.fitness_class.name,
                     s.date.isoformat(),
                     s.start_time.strftime("%H:%M") if s.start_time else "",
@@ -725,8 +897,8 @@ class BookingAdmin(admin.ModelAdmin):
             writer.writerow(
                 [
                     str(booking.id),
-                    u.get_full_name() or "",
-                    u.email,
+                    _format_user_label(u, booking.guest_name, booking.guest_email),
+                    _format_user_email(u, booking.guest_email),
                     s.fitness_class.name,
                     s.date.isoformat(),
                     s.start_time.strftime("%H:%M") if s.start_time else "",
@@ -805,8 +977,8 @@ class BookingAdmin(admin.ModelAdmin):
             writer.writerow(
                 [
                     str(booking.id),
-                    u.get_full_name() or "",
-                    u.email,
+                    _format_user_label(u),
+                    _format_user_email(u),
                     s.fitness_class.name,
                     s.date.isoformat(),
                     s.start_time.strftime("%H:%M") if s.start_time else "",
@@ -827,9 +999,7 @@ class BookingAdmin(admin.ModelAdmin):
     # ---------- UI helpers ----------
 
     def user_full_name(self, obj):
-        if not obj.user_id:
-            return "—"
-        return obj.user.get_full_name() or obj.user.email
+        return _format_user_label(obj.user, obj.guest_name, obj.guest_email)
 
     user_full_name.short_description = "User full name"
 
@@ -975,8 +1145,8 @@ class BookingAdmin(admin.ModelAdmin):
             writer.writerow(
                 [
                     str(booking.id),
-                    u.get_full_name() or "",
-                    u.email,
+                    _format_user_label(u, booking.guest_name, booking.guest_email),
+                    _format_user_email(u, booking.guest_email),
                     s.fitness_class.name,
                     s.date.isoformat(),
                     s.start_time.strftime("%H:%M") if s.start_time else "",
@@ -1052,8 +1222,8 @@ class BookingAdmin(admin.ModelAdmin):
             writer.writerow(
                 [
                     str(booking.id),
-                    u.get_full_name() or "",
-                    u.email,
+                    _format_user_label(u, booking.guest_name, booking.guest_email),
+                    _format_user_email(u, booking.guest_email),
                     s.fitness_class.name,
                     s.date.isoformat(),
                     s.start_time.strftime("%H:%M") if s.start_time else "",
@@ -1120,8 +1290,8 @@ class BookingAdmin(admin.ModelAdmin):
             writer.writerow(
                 [
                     str(booking.id),
-                    u.get_full_name() or "",
-                    u.email,
+                    _format_user_label(u, booking.guest_name, booking.guest_email),
+                    _format_user_email(u, booking.guest_email),
                     s.fitness_class.name,
                     s.date.isoformat(),
                     s.start_time.strftime("%H:%M") if s.start_time else "",
@@ -1138,7 +1308,7 @@ class BookingAdmin(admin.ModelAdmin):
     # ---------- UI helper methods ----------
 
     def user_full_name(self, obj):
-        return obj.user.get_full_name() or obj.user.email
+        return _format_user_label(obj.user, obj.guest_name, obj.guest_email)
 
     def fitness_class_name(self, obj):
         return obj.class_session.fitness_class.name

@@ -6,7 +6,14 @@ from rest_framework import serializers
 
 from homepage.models import Trainer
 
-from .models import Booking, ClassSession, FitnessClass, RecurrenceRule
+from .models import (
+    Booking,
+    ClassSession,
+    FitnessClass,
+    MembershipPlan,
+    RecurrenceRule,
+    UserMembership,
+)
 
 
 class TrainerSerializer(serializers.ModelSerializer):
@@ -27,6 +34,7 @@ class FitnessClassSerializer(serializers.ModelSerializer):
             "description",
             "genre",
             "base_price",
+            "payment_link",
             "default_duration_minutes",
             "capacity",
             "instructors",
@@ -95,7 +103,10 @@ class ClassSessionSerializer(serializers.ModelSerializer):
         Calculate remaining spaces: effective capacity minus booked count.
         """
         effective_capacity = obj.capacity_effective
-        booked_count = obj.bookings.filter(status=Booking.STATUS_BOOKED).count()
+        booked_count = obj.bookings.filter(
+            status=Booking.STATUS_BOOKED,
+            payment_status__in=Booking.PAYMENT_COUNTED,
+        ).count()
         spaces_left = effective_capacity - booked_count
         return max(0, spaces_left)  # Ensure it doesn't go negative
 
@@ -114,6 +125,9 @@ class BookingSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "user",
+            "guest_name",
+            "guest_email",
+            "guest_phone",
             "class_session",
             "status",
             "payment_status",
@@ -194,3 +208,37 @@ class FitnessClassWithUpcomingSessionsSerializer(FitnessClassSerializer):
         ).order_by("date", "start_time")
 
         return ClassSessionSerializer(qs, many=True).data
+
+
+class MembershipPlanSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MembershipPlan
+        fields = [
+            "id",
+            "name",
+            "description",
+            "price",
+            "plan_type",
+            "included_class_sessions",
+            "included_events",
+            "is_active",
+        ]
+
+
+class UserMembershipSerializer(serializers.ModelSerializer):
+    plan = MembershipPlanSerializer(read_only=True)
+
+    class Meta:
+        model = UserMembership
+        fields = [
+            "id",
+            "plan",
+            "status",
+            "remaining_class_sessions",
+            "remaining_events",
+            "starts_at",
+            "expires_at",
+            "next_reset_at",
+            "created_at",
+            "updated_at",
+        ]

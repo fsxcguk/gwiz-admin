@@ -3,13 +3,22 @@ from django.urls import path
 from .views import (
     ActiveFitnessClassListView,
     AllUpcomingSessionsView,
+    BookingAttendanceSearchView,
+    BookingCheckInView,
+    BookingRevertCheckInView,
     BookSessionView,
     CancelBookingView,
     FitnessClassDetailView,
     FitnessClassListView,
     FitnessClassSessionsView,
     FitnessClassWithUpcomingSessionsView,
+    MembershipCancelView,
+    MembershipChangeView,
+    MembershipPlanListView,
+    MembershipPurchaseView,
     MyBookingsListView,
+    MyMembershipView,
+    SessionAttendeeListView,
     StripeWebhookView,
     UpcomingClassSessionListView,
 )
@@ -52,9 +61,34 @@ urlpatterns = [
         name="book-session",
     ),
     path(
+        "sessions/<uuid:session_id>/attendees/",
+        SessionAttendeeListView.as_view(),
+        name="session-attendees",
+    ),
+    path(
         "bookings/<uuid:booking_id>/cancel/",
         CancelBookingView.as_view(),
         name="cancel-booking",
+    ),
+    path(
+        "bookings/<uuid:booking_id>/check-in/",
+        BookingCheckInView.as_view(),
+        name="booking-check-in",
+    ),
+    path(
+        "bookings/<uuid:booking_id>/revert-check-in/",
+        BookingRevertCheckInView.as_view(),
+        name="booking-revert-check-in",
+    ),
+    path(
+        "bookings/search/",
+        BookingAttendanceSearchView.as_view(),
+        name="booking-search",
+    ),
+    path(
+        "sessions/<uuid:session_id>/bookings/search/",
+        BookingAttendanceSearchView.as_view(),
+        name="booking-search-scoped",
     ),
     path(
         "my-bookings/",
@@ -77,5 +111,31 @@ urlpatterns = [
         "stripe/webhook/",
         StripeWebhookView.as_view(),
         name="stripe-webhook",
+    ),
+    # Memberships
+    path(
+        "memberships/plans/",
+        MembershipPlanListView.as_view(),
+        name="membership-plans",
+    ),
+    path(
+        "memberships/me/",
+        MyMembershipView.as_view(),
+        name="my-membership",
+    ),
+    path(
+        "memberships/purchase/",
+        MembershipPurchaseView.as_view(),
+        name="membership-purchase",
+    ),
+    path(
+        "memberships/change/",
+        MembershipChangeView.as_view(),
+        name="membership-change",
+    ),
+    path(
+        "memberships/cancel/",
+        MembershipCancelView.as_view(),
+        name="membership-cancel",
     ),
 ]

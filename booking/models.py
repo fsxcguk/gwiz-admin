@@ -1,7 +1,9 @@
 import uuid
+from calendar import monthrange
 
 from django.db import models
 from django.db.models import Q  # make sure this import exists at the top
+from django.utils import timezone
 from django_resized import ResizedImageField
 from storages.backends.s3boto3 import S3Boto3Storage
 
@@ -10,6 +12,8 @@ from gwiz_admin import settings
 from homepage.models import Trainer
 
 s3_storage = S3Boto3Storage()
+
+BOOKING_PAYMENT_COUNTED = ("included", "paid")
 
 
 class FitnessClass(models.Model):
@@ -37,6 +41,16 @@ class FitnessClass(models.Model):
     description = models.TextField()
     genre = models.CharField(max_length=50, choices=GENRE_CHOICES)
     base_price = models.DecimalField(max_digits=8, decimal_places=2)
+    payment_link = models.URLField(
+        max_length=500,
+        blank=True,
+        help_text="Optional external payment/booking link.",
+    )
+    payment_link = models.URLField(
+        max_length=500,
+        blank=True,
+        help_text="Optional external payment/booking link.",
+    )
     default_duration_minutes = models.PositiveIntegerField(default=60)
     capacity = models.PositiveIntegerField()
     instructors = models.ManyToManyField(
@@ -214,6 +228,7 @@ class Booking(models.Model):
         (PAYMENT_PAID, "Paid"),
         (PAYMENT_VOID, "Voided/No payment due"),
     ]
+    PAYMENT_COUNTED = BOOKING_PAYMENT_COUNTED
 
     # --- Attendance choices ---
     ATTENDANCE_UNKNOWN = "unknown"
@@ -235,7 +250,13 @@ class Booking(models.Model):
         settings.AUTH_USER_MODEL,
         related_name="bookings",
         on_delete=models.CASCADE,
+        null=True,
+        blank=True,
     )
+    is_guest_purchase = models.BooleanField(default=False)
+    guest_name = models.CharField(max_length=255, blank=True)
+    guest_email = models.EmailField(blank=True)
+    guest_phone = models.CharField(max_length=50, blank=True)
 
     class_session = models.ForeignKey(
         "booking.ClassSession",
@@ -261,11 +282,27 @@ class Booking(models.Model):
         null=True,
         help_text="Stripe PaymentIntent ID for PAYG bookings.",
     )
+    check_in_token = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
 
     attendance_status = models.CharField(
         max_length=20,
         choices=ATTENDANCE_CHOICES,
         default=ATTENDANCE_UNKNOWN,
+    )
+    checked_in_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+    checked_in_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="checked_in_bookings",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -277,7 +314,9 @@ class Booking(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["user", "class_session"],
-                condition=Q(status="booked"),
+                condition=Q(status="booked")
+                & Q(user__isnull=False)
+                & Q(payment_status__in=BOOKING_PAYMENT_COUNTED),
                 name="unique_active_booking_per_session",
             )
         ]
@@ -313,3 +352,230 @@ class Booking(models.Model):
     @property
     def is_no_show(self) -> bool:
         return self.attendance_status == self.ATTENDANCE_NO_SHOW
+
+
+class MembershipPlan(models.Model):
+    TYPE_SESSION_BASED = "session_based"
+    TYPE_CHOICES = [
+        (TYPE_SESSION_BASED, "Session based"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True)
+    price = models.DecimalField(max_digits=8, decimal_places=2)
+    plan_type = models.CharField(
+        max_length=50,
+        choices=TYPE_CHOICES,
+        default=TYPE_SESSION_BASED,
+    )
+    included_class_sessions = models.PositiveIntegerField(default=0)
+    included_events = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name",)
+
+    def __str__(self):
+        return self.name
+
+
+class UserMembership(models.Model):
+    STATUS_ACTIVE = "active"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_EXPIRED = "expired"
+
+    STATUS_CHOICES = [
+        (STATUS_ACTIVE, "Active"),
+        (STATUS_CANCELLED, "Cancelled"),
+        (STATUS_EXPIRED, "Expired"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="memberships",
+        on_delete=models.CASCADE,
+    )
+    plan = models.ForeignKey(
+        MembershipPlan,
+        related_name="memberships",
+        on_delete=models.PROTECT,
+    )
+    remaining_class_sessions = models.PositiveIntegerField(default=0)
+    remaining_events = models.PositiveIntegerField(default=0)
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_ACTIVE,
+    )
+    starts_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    next_reset_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When monthly credits should next reset.",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def __str__(self):
+        return f"{self.user} – {self.plan.name} ({self.status})"
+
+    def save(self, *args, **kwargs):
+        """
+        Keep next_reset_at aligned with expires_at when expires_at is set.
+        """
+        update_fields = kwargs.get("update_fields")
+        if self.expires_at and self.next_reset_at != self.expires_at:
+            self.next_reset_at = self.expires_at
+            if update_fields is not None:
+                update_fields = set(update_fields)
+                update_fields.add("next_reset_at")
+                kwargs["update_fields"] = list(update_fields)
+        super().save(*args, **kwargs)
+
+    @staticmethod
+    def add_calendar_month(value):
+        """
+        Return the same timestamp in the next calendar month, clamping
+        the day if the next month has fewer days.
+        """
+        year = value.year + (value.month // 12)
+        month = 1 if value.month == 12 else value.month + 1
+        day = min(value.day, monthrange(year, month)[1])
+        return value.replace(year=year, month=month, day=day)
+
+    @classmethod
+    def initial_next_reset_at(cls, starts_at=None):
+        start = starts_at or timezone.now()
+        return cls.add_calendar_month(start)
+
+    @property
+    def is_active_membership(self) -> bool:
+        if self.status != self.STATUS_ACTIVE:
+            return False
+        if self.expires_at and self.expires_at < timezone.now():
+            return False
+        return True
+
+
+class MembershipUsage(models.Model):
+    KIND_CLASS = "class"
+    KIND_EVENT = "event"
+    KIND_CHOICES = [
+        (KIND_CLASS, "Class session"),
+        (KIND_EVENT, "Event ticket"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    membership = models.ForeignKey(
+        UserMembership,
+        related_name="usages",
+        on_delete=models.CASCADE,
+    )
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    amount = models.PositiveIntegerField(default=1)
+    reference_id = models.UUIDField(
+        null=True,
+        blank=True,
+        help_text="Booking or ticket id this usage is tied to.",
+    )
+    reversed = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def __str__(self):
+        return f"{self.kind} usage ({self.amount}) for {self.membership}"
+
+
+class MembershipReminderLog(models.Model):
+    TYPE_RENEW_7_DAYS = "renew_7_days"
+    TYPE_RENEW_3_DAYS = "renew_3_days"
+    TYPE_RENEW_1_DAY = "renew_1_day"
+    TYPE_EXPIRED = "expired"
+    TYPE_CHOICES = [
+        (TYPE_RENEW_7_DAYS, "Renewal reminder (7 days)"),
+        (TYPE_RENEW_3_DAYS, "Renewal reminder (3 days)"),
+        (TYPE_RENEW_1_DAY, "Renewal reminder (1 day)"),
+        (TYPE_EXPIRED, "Membership expired"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    membership = models.ForeignKey(
+        UserMembership,
+        related_name="reminder_logs",
+        on_delete=models.CASCADE,
+    )
+    reminder_type = models.CharField(max_length=30, choices=TYPE_CHOICES)
+    cycle_reset_at = models.DateTimeField(
+        help_text="The reset/expiry boundary this reminder belongs to.",
+    )
+    email_sent = models.BooleanField(default=False)
+    whatsapp_sent = models.BooleanField(default=False)
+    sent_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-sent_at",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["membership", "reminder_type", "cycle_reset_at"],
+                name="unique_membership_reminder_per_cycle",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.reminder_type} for {self.membership}"
+
+
+class MembershipPurchase(models.Model):
+    STATUS_PENDING = "pending"
+    STATUS_PAID = "paid"
+    STATUS_CANCELLED = "cancelled"
+
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "Pending"),
+        (STATUS_PAID, "Paid"),
+        (STATUS_CANCELLED, "Cancelled"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="membership_purchases",
+        on_delete=models.CASCADE,
+    )
+    plan = models.ForeignKey(
+        MembershipPlan,
+        related_name="purchases",
+        on_delete=models.PROTECT,
+    )
+    amount = models.DecimalField(max_digits=8, decimal_places=2)
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_PENDING,
+    )
+    stripe_payment_intent_id = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        help_text="Stripe PaymentIntent ID for membership purchase.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def __str__(self):
+        return f"{self.plan.name} for {self.user} ({self.status})"

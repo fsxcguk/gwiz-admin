@@ -7,6 +7,26 @@ from django.urls import reverse_lazy
 
 env = environ.Env()
 
+
+def _clean_env_list(value):
+    if not value:
+        return []
+
+    if isinstance(value, str):
+        items = value.split(",")
+    else:
+        items = value
+
+    cleaned = []
+    for item in items:
+        if item is None:
+            continue
+        normalized = str(item).strip().strip("'\"").rstrip("/")
+        if normalized:
+            cleaned.append(normalized)
+    return cleaned
+
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -25,8 +45,16 @@ DEBUG = env("ENABLE_DEBUG") == "True"
 
 ALLOWED_HOSTS = ["localhost"]
 if not IS_DEV:
-    ALLOWED_HOSTS.append(env("ALLOWED_HOST"))
-    CSRF_TRUSTED_ORIGINS = [env("CSRF_TRUSTED_ORIGIN")]
+    allowed_hosts = _clean_env_list(
+        env("ALLOW_HOSTS", default=env("ALLOWED_HOST", default=""))
+    )
+    ALLOWED_HOSTS.extend(allowed_hosts)
+    CSRF_TRUSTED_ORIGINS = _clean_env_list(
+        env(
+            "CSRF_TRUSTED_ORIGINS",
+            default=env("CSRF_TRUSTED_ORIGIN", default=""),
+        )
+    )
 
 # Application definition
 INSTALLED_APPS = [
@@ -44,6 +72,9 @@ INSTALLED_APPS = [
     "homepage",
     "accounts",
     "booking",
+    "events",
+    "attendance",
+    "core",
     "drf_spectacular",
     "drf_spectacular_sidecar",
 ]
@@ -80,25 +111,17 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "gwiz_admin.wsgi.application"
 
-# Database
-if IS_DEV:
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.sqlite3",
-            "NAME": BASE_DIR / "db.sqlite3",
-        }
+# Database (always Postgres, values pulled from env)
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": env("PGDATABASE"),
+        "USER": env("PGUSER"),
+        "PASSWORD": env("PGPASSWORD"),
+        "HOST": env("PGHOST"),
+        "PORT": env("PGPORT"),
     }
-else:
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.postgresql",
-            "NAME": env("PGDATABASE"),
-            "USER": env("PGUSER"),
-            "PASSWORD": env("PGPASSWORD"),
-            "HOST": env("PGHOST"),
-            "PORT": env("PGPORT"),
-        }
-    }
+}
 
 AUTH_USER_MODEL = "accounts.User"
 
@@ -160,11 +183,16 @@ DATE_FORMAT = "d-m-Y"
 DATE_INPUT_FORMATS = ["%d-%m-%Y"]
 X_FRAME_OPTIONS = "SAMEORIGIN"
 XS_SHARING_ALLOWED_METHODS = ["POST", "GET", "OPTIONS", "PUT", "DELETE"]
-CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS")
+CORS_ALLOWED_ORIGINS = _clean_env_list(env("CORS_ALLOWED_ORIGINS", default=""))
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^http://localhost(:\d+)?$",
+    r"^http://127\.0\.0\.1(:\d+)?$",
+]
 
 
 ADMIN_STATIC_BASE = f"{STATIC_URL}admin/"
 PUBLIC_SITE_URL = env("PUBLIC_SITE_URL", default="/")
+MEMBERSHIP_RENEW_URL = env("MEMBERSHIP_RENEW_URL", default="")
 API_REFERENCE_URL = env("API_REFERENCE_URL", default="https://gwiz.fit/docs")
 ADMIN_SITE_ICON = env("ADMIN_SITE_ICON", default=f"{ADMIN_STATIC_BASE}brand/icon.svg")
 ADMIN_SITE_FAVICON = env("ADMIN_SITE_FAVICON", default=ADMIN_SITE_ICON)
@@ -252,6 +280,22 @@ UNFOLD = {
                         "icon": "space_dashboard",
                         "link": reverse_lazy("admin:index"),
                     },
+                ],
+            },
+            {
+                "title": "Programs",
+                "collapsible": True,
+                "items": [
+                    {
+                        "title": "Events",
+                        "icon": "event",
+                        "link": reverse_lazy("admin:events_event_changelist"),
+                    },
+                    {
+                        "title": "Event tickets",
+                        "icon": "confirmation_number",
+                        "link": reverse_lazy("admin:events_eventticket_changelist"),
+                    },
                     {
                         "title": "Bookings",
                         "icon": "event_available",
@@ -262,12 +306,30 @@ UNFOLD = {
                         "icon": "calendar_month",
                         "link": reverse_lazy("admin:booking_classsession_changelist"),
                     },
-                ],
-            },
-            {
-                "title": "Programs",
-                "collapsible": True,
-                "items": [
+                    {
+                        "title": "Membership plans",
+                        "icon": "workspace_premium",
+                        "link": reverse_lazy("admin:booking_membershipplan_changelist"),
+                    },
+                    {
+                        "title": "Memberships",
+                        "icon": "card_membership",
+                        "link": reverse_lazy("admin:booking_usermembership_changelist"),
+                    },
+                    {
+                        "title": "Membership purchases",
+                        "icon": "shopping_bag",
+                        "link": reverse_lazy(
+                            "admin:booking_membershippurchase_changelist"
+                        ),
+                    },
+                    {
+                        "title": "Membership usage",
+                        "icon": "history",
+                        "link": reverse_lazy(
+                            "admin:booking_membershipusage_changelist"
+                        ),
+                    },
                     {
                         "title": "Fitness classes",
                         "icon": "fitness_center",
@@ -306,6 +368,16 @@ UNFOLD = {
                 "collapsible": True,
                 "separator": True,
                 "items": [
+                    {
+                        "title": "Assets",
+                        "icon": "photo_library",
+                        "link": reverse_lazy("admin:homepage_assets_changelist"),
+                    },
+                    {
+                        "title": "About Us",
+                        "icon": "info",
+                        "link": reverse_lazy("admin:homepage_aboutus_changelist"),
+                    },
                     {
                         "title": "Homepage",
                         "icon": "home",
@@ -382,7 +454,9 @@ REST_FRAMEWORK = {
 STRIPE_SECRET_KEY = env("STRIPE_SECRET_KEY", default="")
 STRIPE_PUBLISHABLE_KEY = env("STRIPE_PUBLISHABLE_KEY", default="")
 STRIPE_WEBHOOK_SECRET = env("STRIPE_WEBHOOK_SECRET", default="")
+STRIPE_EVENTS_WEBHOOK_SECRET = env("STRIPE_EVENTS_WEBHOOK_SECRET", default="")
 STRIPE_CURRENCY = env("STRIPE_CURRENCY", default="gbp")
+STRIPE_ALLOW_REDIRECTS = env("STRIPE_ALLOW_REDIRECTS", default="always")
 STRIPE_PAYMENT_DESCRIPTION_PREFIX = env(
     "STRIPE_PAYMENT_DESCRIPTION_PREFIX",
     default="Gwiz Class Booking",
@@ -391,14 +465,17 @@ STRIPE_PAYMENT_DESCRIPTION_PREFIX = env(
 WHATSAPP_NOTIFICATIONS_ENABLED = env.bool(
     "WHATSAPP_NOTIFICATIONS_ENABLED", default=False
 )
+
+EMAIL_NOTIFICATIONS_ENABLED = env.bool("EMAIL_NOTIFICATIONS_ENABLED", default=True)
 TWILIO_ACCOUNT_SID = env("TWILIO_ACCOUNT_SID", default="")
 TWILIO_AUTH_TOKEN = env("TWILIO_AUTH_TOKEN", default="")
 TWILIO_WHATSAPP_FROM = env("TWILIO_WHATSAPP_FROM", default="")
-TWILIO_WHATSAPP_CONFIRM_TEMPLATE_SID = env(
-    "TWILIO_WHATSAPP_CONFIRM_TEMPLATE_SID", default=""
+TWILIO_WHATSAPP_TEMPLATE_SID = env("TWILIO_WHATSAPP_TEMPLATE_SID", default="")
+TWILIO_WHATSAPP_ADMIN_RECIPIENTS = env.list(
+    "TWILIO_WHATSAPP_ADMIN_RECIPIENTS", default=[]
 )
-TWILIO_WHATSAPP_CANCEL_TEMPLATE_SID = env(
-    "TWILIO_WHATSAPP_CANCEL_TEMPLATE_SID", default=""
+TWILIO_WHATSAPP_ADMIN_TEMPLATE_SID = env(
+    "TWILIO_WHATSAPP_ADMIN_TEMPLATE_SID", default=""
 )
 
 SPECTACULAR_SETTINGS = {
@@ -442,9 +519,65 @@ EMAIL_HOST_PASSWORD = os.environ.get("SENDGRID_API_KEY")
 SENDGRID_API_KEY = env(
     "SENDGRID_API_KEY", default=os.environ.get("SENDGRID_API_KEY", "")
 )
+BREVO_API_KEY = env("BREVO_API_KEY", default=os.environ.get("BREVO_API_KEY", ""))
+EMAIL_PROVIDER = env(
+    "EMAIL_PROVIDER", default=os.environ.get("EMAIL_PROVIDER", "sendgrid")
+)
+EMAIL_PROVIDER_PASSWORD_RESET = env(
+    "EMAIL_PROVIDER_PASSWORD_RESET",
+    default=os.environ.get("EMAIL_PROVIDER_PASSWORD_RESET", EMAIL_PROVIDER),
+)
+EMAIL_PROVIDER_BOOKING = env(
+    "EMAIL_PROVIDER_BOOKING",
+    default=os.environ.get("EMAIL_PROVIDER_BOOKING", EMAIL_PROVIDER),
+)
+EMAIL_PROVIDER_EVENTS = env(
+    "EMAIL_PROVIDER_EVENTS",
+    default=os.environ.get("EMAIL_PROVIDER_EVENTS", EMAIL_PROVIDER),
+)
+BREVO_TEMPLATE_ID_PASSWORD_RESET = env.int(
+    "BREVO_TEMPLATE_ID_PASSWORD_RESET",
+    default=int(os.environ.get("BREVO_TEMPLATE_ID_PASSWORD_RESET", "0") or 0),
+)
+BREVO_TEMPLATE_ID_BOOKING = env.int(
+    "BREVO_TEMPLATE_ID_BOOKING",
+    default=int(os.environ.get("BREVO_TEMPLATE_ID_BOOKING", "0") or 0),
+)
+BREVO_TEMPLATE_ID_MEMBERSHIP = env.int(
+    "BREVO_TEMPLATE_ID_MEMBERSHIP",
+    default=int(os.environ.get("BREVO_TEMPLATE_ID_MEMBERSHIP", "0") or 0),
+)
+BREVO_TEMPLATE_ID_EVENTS = env.int(
+    "BREVO_TEMPLATE_ID_EVENTS",
+    default=int(os.environ.get("BREVO_TEMPLATE_ID_EVENTS", "0") or 0),
+)
+# Brevo per-flow example:
+# export BREVO_API_KEY=...
+# export EMAIL_PROVIDER_EVENTS=brevo
 DEFAULT_FROM_EMAIL = env(
     "DEFAULT_FROM_EMAIL",
     default=os.environ.get("DEFAULT_FROM_EMAIL", "webmaster@localhost"),
+)
+SENDGRID_TICKET_TEMPLATE_ID = env(
+    "SENDGRID_TICKET_TEMPLATE_ID",
+    default=os.environ.get("SENDGRID_TICKET_TEMPLATE_ID", ""),
+)
+
+SENDGRID_BOOKING_TEMPLATE_ID = env(
+    "SENDGRID_BOOKING_TEMPLATE_ID",
+    default=os.environ.get("SENDGRID_BOOKING_TEMPLATE_ID", ""),
+)
+
+LOGO_URL = env(
+    "LOGO_URL",
+    default=os.environ.get(
+        "LOGO_URL", "https://gwiz-prod.s3.us-east-2.amazonaws.com/FSCG+Logo+-+White.png"
+    ),
+)
+
+HEADER_BANNER_URL = env(
+    "HEADER_BANNER_URL",
+    default=os.environ.get("HEADER_BANNER_URL", ""),
 )
 
 

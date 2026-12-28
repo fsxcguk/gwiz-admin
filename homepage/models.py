@@ -1,4 +1,5 @@
 # Create your models here.
+import os
 import uuid
 
 from django.contrib import admin
@@ -9,12 +10,24 @@ from storages.backends.s3boto3 import S3Boto3Storage
 s3_storage = S3Boto3Storage()
 
 
+def get_google_oauth_client_id():
+    return os.getenv("GOOGLE_OAUTH_CLIENT_ID", "")
+
+
 from homepage.upload import (
     about_us_cover_upload_image_path,
     about_us_homepage_upload_image1_path,
     about_us_homepage_upload_image2_path,
     about_us_section_upload_image1_path,
     about_us_section_upload_image2_path,
+    assets_cancel_cover_upload_image_path,
+    assets_contact_us_cover_upload_image_path,
+    assets_login_cover_upload_image_path,
+    assets_main_classes_cover_upload_image_path,
+    assets_main_events_cover_upload_image_path,
+    assets_personal_area_cover_upload_image_path,
+    assets_personal_bookings_cover_upload_image_path,
+    assets_personal_tickets_cover_upload_image_path,
     contact_background_upload_image_path,
     footer_logo_upload_image_path,
     homepage_logo_upload_image_path,
@@ -165,7 +178,6 @@ class AboutUs(models.Model):
     )
     about_us_homepage_image2 = ResizedImageField(
         "About Us Homepage Image 2",
-        size=[371, 421],
         upload_to=about_us_homepage_upload_image2_path,
         null=True,
         blank=True,
@@ -293,6 +305,11 @@ class Contact(models.Model):
     email = models.CharField("Email", max_length=255)
     social = models.CharField("Social", max_length=255)
     access_key = models.CharField("Access key", max_length=255)
+    google_key = models.CharField(
+        "Google key",
+        max_length=255,
+        default=get_google_oauth_client_id,
+    )
     created_at = models.DateTimeField("Created at", auto_now_add=True)
 
     class Meta:
@@ -303,6 +320,7 @@ class Contact(models.Model):
     def save(self, *args, **kwargs):
         if not self.pk and AboutUs.objects.exists():
             raise ValueError("Only one instance is allowed.")
+        self.google_key = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "")
         return super().save(*args, **kwargs)
 
     def __unicode__(self):
@@ -337,6 +355,86 @@ class Footer(models.Model):
         ordering = ("id", "created_at")
         verbose_name = "Footer"
         verbose_name_plural = "Footers"
+
+    def save(self, *args, **kwargs):
+        if not self.pk and AboutUs.objects.exists():
+            raise ValueError("Only one instance is allowed.")
+        return super().save(*args, **kwargs)
+
+    def __unicode__(self):
+        return "%s: /n %s %s  %s %s" % (
+            self.id,
+            self.created_at,
+        )
+
+    def __str__(self):
+        return f"{self.id}"
+
+
+class Assets(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    login_cover = ResizedImageField(
+        "login cover",
+        upload_to=assets_login_cover_upload_image_path,
+        null=True,
+        blank=True,
+        storage=s3_storage,
+    )
+    personal_area_cover = ResizedImageField(
+        "Personal area cover",
+        upload_to=assets_personal_area_cover_upload_image_path,
+        null=True,
+        blank=True,
+        storage=s3_storage,
+    )
+    main_events_cover = ResizedImageField(
+        "Main events cover",
+        upload_to=assets_main_events_cover_upload_image_path,
+        null=True,
+        blank=True,
+        storage=s3_storage,
+    )
+    main_classes_cover = ResizedImageField(
+        "Main classes cover",
+        upload_to=assets_main_classes_cover_upload_image_path,
+        null=True,
+        blank=True,
+        storage=s3_storage,
+    )
+    personal_tickets_cover = ResizedImageField(
+        "Personal tickets cover",
+        upload_to=assets_personal_tickets_cover_upload_image_path,
+        null=True,
+        blank=True,
+        storage=s3_storage,
+    )
+    personal_bookings_cover = ResizedImageField(
+        "Personal bookings cover",
+        upload_to=assets_personal_bookings_cover_upload_image_path,
+        null=True,
+        blank=True,
+        storage=s3_storage,
+    )
+    contact_us_cover = ResizedImageField(
+        "Contact us cover",
+        upload_to=assets_contact_us_cover_upload_image_path,
+        null=True,
+        blank=True,
+        storage=s3_storage,
+    )
+    cancel_cover = ResizedImageField(
+        "Cancel cover",
+        upload_to=assets_cancel_cover_upload_image_path,
+        null=True,
+        blank=True,
+        storage=s3_storage,
+    )
+    created_at = models.DateTimeField("Created at", auto_now_add=True)
+
+    class Meta:
+        ordering = ("id", "created_at")
+        verbose_name = "Assets"
+        verbose_name_plural = "Assets"
 
     def save(self, *args, **kwargs):
         if not self.pk and AboutUs.objects.exists():

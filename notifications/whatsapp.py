@@ -40,6 +40,8 @@ def _get_client():
 
 
 def _format_user_name(user) -> str:
+    if not user:
+        return "Guest"
     return getattr(user, "full_name", "") or user.get_full_name() or user.get_username()
 
 
@@ -49,6 +51,69 @@ def _format_session_details(booking) -> tuple[str, str, str]:
     date_str = session.date.strftime("%a %d %b %Y")
     time_str = session.start_time.strftime("%H:%M")
     return class_name, date_str, time_str
+
+
+def _get_admin_recipients() -> list[str]:
+    raw = getattr(settings, "TWILIO_WHATSAPP_ADMIN_RECIPIENTS", [])
+    if isinstance(raw, str):
+        raw = [raw]
+    recipients = []
+    for number in raw:
+        if number:
+            recipients.append(number.strip())
+    return recipients
+
+
+def _session_capacity_summary(booking) -> tuple[int, int]:
+    session = booking.class_session
+    capacity = session.capacity_override or session.fitness_class.capacity
+    booked_count = session.bookings.filter(status=booking.STATUS_BOOKED).count()
+    return booked_count, capacity
+
+
+def _notify_admins_of_booking_event(booking, event: str) -> None:
+    recipients = _get_admin_recipients()
+    if not recipients:
+        logger.debug(
+            "No admin WhatsApp recipients configured; skipping %s alert.", event
+        )
+        return
+
+    event_label = event
+    user_name = _format_user_name(booking.user)
+    class_name, date_str, time_str = _format_session_details(booking)
+    booked_count, capacity = _session_capacity_summary(booking)
+    summary = f"{booked_count}/{capacity}"
+    body = (
+        f"Booking {event_label}: {user_name} for {class_name} on "
+        f"{date_str} at {time_str}. Currently {summary} spots booked."
+    )
+
+    template_sid = getattr(settings, "TWILIO_WHATSAPP_ADMIN_TEMPLATE_SID", "")
+
+    template_vars = {
+        "1": event_label,
+        "2": user_name,
+        "3": class_name,
+        "4": date_str,
+        "5": time_str,
+        "6": summary,
+    }
+
+    for number in recipients:
+        success = send_whatsapp_message(
+            to_number=number,
+            body=body,
+            template_sid=template_sid or None,
+            template_vars=template_vars if template_sid else None,
+        )
+        logger.info(
+            "Sent admin WhatsApp %s notification for booking %s to %s: %s",
+            event,
+            booking.id,
+            number,
+            "ok" if success else "failed",
+        )
 
 
 def send_whatsapp_message(
@@ -109,25 +174,36 @@ def send_booking_confirmation(booking) -> bool:
         return False
 
     user = booking.user
+    if not user:
+        logger.info(
+            "Skipping WhatsApp confirmation for guest booking %s (no user).",
+            booking.id,
+        )
+        _notify_admins_of_booking_event(booking, "confirmed")
+        return False
     class_name, date_str, time_str = _format_session_details(booking)
-    template_sid = getattr(settings, "TWILIO_WHATSAPP_CONFIRM_TEMPLATE_SID", "")
+    template_sid = getattr(settings, "TWILIO_WHATSAPP_TEMPLATE_SID", "")
+    event_label = "confirmed"
     template_vars = {
-        "1": _format_user_name(user),
-        "2": class_name,
-        "3": date_str,
-        "4": time_str,
+        "1": event_label,
+        "2": _format_user_name(user),
+        "3": class_name,
+        "4": date_str,
+        "5": time_str,
     }
     # Provide a simple body fallback for sandbox/dev testing.
     body = (
-        f"Hi {_format_user_name(user)}, your spot for {class_name} on "
-        f"{date_str} at {time_str} is confirmed. See you soon!"
+        f"Hi {_format_user_name(user)}, your booking for {class_name} on "
+        f"{date_str} at {time_str} is {event_label}. See you soon!"
     )
-    return send_whatsapp_message(
+    result = send_whatsapp_message(
         to_number=user.phone_number,
         body=body,
         template_sid=template_sid or None,
         template_vars=template_vars,
     )
+    _notify_admins_of_booking_event(booking, "confirmed")
+    return result
 
 
 def send_booking_cancellation(booking) -> bool:
@@ -142,22 +218,80 @@ def send_booking_cancellation(booking) -> bool:
         return False
 
     user = booking.user
+    if not user:
+        logger.info(
+            "Skipping WhatsApp cancellation for guest booking %s (no user).",
+            booking.id,
+        )
+        _notify_admins_of_booking_event(booking, "cancelled")
+        return False
     class_name, date_str, time_str = _format_session_details(booking)
-    template_sid = getattr(settings, "TWILIO_WHATSAPP_CANCEL_TEMPLATE_SID", "")
+    template_sid = getattr(settings, "TWILIO_WHATSAPP_TEMPLATE_SID", "")
+    event_label = "cancelled"
     template_vars = {
-        "1": _format_user_name(user),
-        "2": class_name,
-        "3": date_str,
-        "4": time_str,
+        "1": event_label,
+        "2": _format_user_name(user),
+        "3": class_name,
+        "4": date_str,
+        "5": time_str,
     }
     body = (
         f"Hi {_format_user_name(user)}, your booking for {class_name} on "
-        f"{date_str} at {time_str} has been cancelled. "
+        f"{date_str} at {time_str} has been {event_label}. "
         "Reach out if you need help booking another session."
     )
-    return send_whatsapp_message(
+    result = send_whatsapp_message(
         to_number=user.phone_number,
         body=body,
         template_sid=template_sid or None,
         template_vars=template_vars,
+    )
+    _notify_admins_of_booking_event(booking, "cancelled")
+    return result
+
+
+def send_membership_renewal_reminder(
+    membership,
+    *,
+    reminder_type: str,
+    renew_url: str,
+) -> bool:
+    if not _is_enabled():
+        logger.info(
+            "Skipping WhatsApp membership reminder for %s because notifications are disabled.",
+            membership.id,
+        )
+        return False
+
+    user = membership.user
+    if not user:
+        return False
+
+    user_name = _format_user_name(user)
+    plan_name = membership.plan.name
+    reset_label = (
+        membership.next_reset_at.strftime("%a %d %b %Y %H:%M")
+        if membership.next_reset_at
+        else ""
+    )
+
+    if reminder_type == "renew_7_days":
+        lead_text = "Your membership renews in 7 days."
+    elif reminder_type == "renew_3_days":
+        lead_text = "Your membership renews in 3 days."
+    elif reminder_type == "renew_1_day":
+        lead_text = "Your membership renews tomorrow."
+    else:
+        lead_text = "Your membership has expired."
+
+    body = (
+        f"Hi {user_name}, {lead_text} "
+        f"Plan: {plan_name}. Renewal date: {reset_label}. "
+        f"Renew here: {renew_url}"
+    )
+    return send_whatsapp_message(
+        to_number=user.phone_number,
+        body=body,
+        template_sid=None,
+        template_vars=None,
     )
