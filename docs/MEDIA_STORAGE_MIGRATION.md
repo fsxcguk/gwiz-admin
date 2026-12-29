@@ -1,6 +1,6 @@
 # Media Storage Migration
 
-Status: Implemented in Phase 2; provider validation and live migration remain unverified.
+Status: Phase 3 staging integration validation passed; no existing media migration performed.
 
 ## Architecture
 
@@ -87,19 +87,50 @@ separate prefixes; the application media storage cannot access
 8. Confirm attempts to read or write `database-backups/` fail.
 9. Confirm switching back to legacy AWS settings restores the previous URL form.
 
-## Outstanding frontend issues
+## Phase 4 frontend compatibility status
 
-The Angular frontend accepts absolute media URLs, but it has no signed-URL
-refresh or expiry recovery. Its asset service also caches asset responses with
-`shareReplay(1)`. Phase 4 must decide whether to add refresh/retry behavior or
-use a stable backend media delivery endpoint.
+Phase 4 implementation and local validation updated the Angular frontend to
+support private-bucket signed media URLs without changing the backend API
+contract. Homepage assets and contact data now use a bounded 45-minute
+in-memory cache, below the configured 3600-second signed URL lifetime. Expired
+asset data is refetched, concurrent requests are deduplicated, and asset-backed
+page heroes perform at most one refresh after an image error before retaining
+the existing fallback image.
+
+Signed URLs are preserved byte-for-byte. The shared page hero and top-bar logo
+no longer append cache-buster query parameters to presigned URLs; legacy AWS,
+local, and public URLs retain their existing cache-busting behavior. Signed
+URLs are not written to browser storage.
 
 ## Outstanding `LOGO_URL` decision
 
 `LOGO_URL` has an AWS URL fallback and is consumed by generated ticket/booking
-PDF and email code. It was intentionally not changed in Phase 2. A stable
-non-expiring logo delivery approach must be selected before AWS media access is
-removed; email/PDF generation remains unchanged in this phase.
+email template data. It must remain a permanent provider-independent HTTPS URL;
+an expiring Railway signed URL must never be configured here. No new public
+endpoint or hosting decision was assumed in Phase 4, so the existing logo
+delivery setting remains unchanged. Generated booking and ticket PDFs do not
+currently embed a remote logo, which avoids putting an expiring media URL into
+PDF output. The existing bundled admin brand SVG/PNG assets remain candidates
+for a future PDF-specific local asset change if appearance requirements call
+for one.
+
+## Phase 4 validation
+
+The frontend audit covered homepage banners/assets, authentication and page
+heroes, trainer profiles, fitness classes, events, personal bookings, tickets,
+and direct image/background bindings. No browser-storage persistence of signed
+URLs was found. Direct API-backed model media is fetched on page load rather
+than held in an indefinite frontend replay cache; the shared asset endpoints
+now have the bounded refresh behavior described above.
+
+Automated frontend coverage added checks for cache expiry, concurrent request
+deduplication, explicit one-shot refresh, complete signed URL preservation, and
+legacy URL cache-busting. The focused Phase 4 media specs passed 6/6 and the
+Angular production build passed. The repository-wide Angular suite remains
+red at 129 pre-existing fixture/configuration failures and 42 passing specs,
+primarily from missing test providers/assets outside this change. The remaining acceptance item is browser-level
+verification of a 403/expired image in a long-lived session, including the
+existing placeholder/error presentation. No deployment was performed.
 
 ## Migration-state findings
 
@@ -116,51 +147,131 @@ operations and an empty `database_operations` list. `sqlmigrate` was run for all
 three migrations and produced explicit no-op SQL; no physical schema changes are
 required. Historical migrations were preserved.
 
-The repository declares Python 3.11.8 in `runtime.txt`; the available local
-virtual environment is Python 3.12.2. Django 6.0, reportlab 4.2.5, and the pinned
-storage packages import successfully under Python 3.12.2, and the full local test
-suite passes. The 3.11.8 versus 3.12.2 deployment-runtime discrepancy remains
-technical debt pending deployment runtime verification.
+The repository declares Python 3.12.2 in `runtime.txt`. The available local
+virtual environment is Python 3.12.2, and staging resolved Python 3.12.16.
+Django 6.0, reportlab 4.2.5, and the pinned storage packages import
+successfully under the validated runtime.
 
 ## Phase 3 live validation status
 
-This section is superseded by the ADMIN recovery investigation below.
+### Phase 3 completion
 
-### ADMIN recovery investigation
+Status: PASS for the authorized staging integration validation.
 
-Status: blocked pending staging configuration and deployment; no live storage
-writes were performed.
+Verified effective configuration on `wholesome-vitality` / `staging` / `ADMIN`:
 
-The repository `runtime.txt` has since been corrected to Python 3.12.2. The
-staging `RAILPACK_PYTHON_VERSION=3.13` variable still overrides it and must be
-changed or removed.
+- Backend: `railway`
+- Bucket: `fsxcg-media-staging-xfu8ko`
+- Endpoint: `https://t3.storageapi.dev`
+- Region: `auto`
+- Addressing: `virtual`
+- Signed URL expiry: `3600`
+- Cache-Control: `private, no-store`
 
-The authenticated FSXCG workspace resolved the staging project as Railway
-project `wholesome-vitality`, environment `staging`, service `ADMIN`. The latest
-deployment crashed during Gunicorn worker boot because source `psycopg2` was
-installed alongside `psycopg2-binary`; the source driver failed to load
-`libpq.so.5`. Staging also has no `MEDIA_STORAGE_*` variables and still exposes
-legacy AWS media variables. No credentials were displayed, no objects or
-database records were created, and no cleanup was needed. Live object,
-model-integration, signed-URL, and provider compatibility checks remain
-unverified until ADMIN is healthy and the approved Railway bucket variables are
-present.
+The synthetic validation used a unique `storage-test/<uuid>/` prefix and passed
+JPEG and PNG upload, existence, retrieval, SHA-256 integrity, content types,
+signed URL generation, `X-Amz-Expires=3600`, signed HTTP status 200, unsigned
+HTTP rejection, relative path preservation, overwrite behavior, and deletion.
+The Homepage banner, Trainer profile, Homepage assets, Fitness class, and Event
+representative fields resolved to centralized storage; upload paths, image
+resizing configuration, serialized image URLs, and `database-backups/` prefix
+rejection were verified using synthetic data and a disposable local SQLite
+database. Cleanup completed successfully and the synthetic prefix was empty.
 
-Status: Blocked at safety preflight; no live storage writes were performed.
+Regression validation also passed: focused storage tests (9), full Django suite
+(51), Django checks, migration drift check, and `git diff --check`. No
+production resources, existing AWS media, staging database records, frontend
+code, or backup workflows were modified.
 
-The approved destination was supplied as project `GWiz/FSXG`, environment
-`staging`, bucket service `fsxcg-media-staging`, bucket
-`fsxcg-media-staging-xfu8ko`, endpoint `https://t3.storageapi.dev`, region
-`auto`, and virtual addressing. The local process did not contain Railway media
-variables, while the checked-in `dev.env` and `qa.env` files refer to legacy AWS
-configuration and were not used.
+## Phase 4C browser acceptance status
 
-The authenticated Railway workspace read during preflight exposed only the
-project `positive-embrace`; it did not expose an identifiable `GWiz/FSXG`
-project, and the repository was not linked to a Railway project. Because the
-authorized bucket could not be verified in the authenticated workspace, the
-required stop condition applied. No Railway credentials were displayed or
-requested, no objects or database records were created, and no cleanup was
-needed. All object-level, model-integration, signed-URL, and provider
-compatibility checks remain unverified pending access to the correct staging
-project/workspace.
+Read-only Railway verification confirmed `wholesome-vitality` / `staging` with
+healthy `ADMIN` and `WEB` services. ADMIN resolved to the approved media
+destination (`railway`, bucket `fsxcg-media-staging-xfu8ko`, endpoint
+`https://t3.storageapi.dev`, region `auto`, virtual addressing, expiry `3600`).
+Media object configuration retains `Cache-Control: private, no-store`.
+
+The staging WEB static asset
+`https://web-staging-18d84cf0.up.railway.app/assets/img/all-images/default-footer-logo.png`
+returned HTTP 200 with content type `image/png` and immutable public caching.
+It has no signed query string and no AWS dependency. No production resource was
+accessed or modified.
+
+Interactive browser acceptance was not claimed because browser automation was
+unavailable. The outstanding manual checks are signed URL rendering across the
+listed media consumers, responsive layouts, controlled 403/expiry recovery,
+single-refresh retry behavior, placeholder fallback, and concurrent refresh
+deduplication. Proposed email values are documented in the frontend
+compatibility document; production configuration remains unchanged.
+
+## Phase 5D staging media migration
+
+Status: PASS for the authorized staging media migration.
+
+The approved source was `gwiz-qa` in `us-east-2`, and the approved Railway
+destination was `fsxcg-media-staging-xfu8ko` at `https://t3.storageapi.dev` in
+region `auto`. Temporary underscore-based Rclone remotes were created only in
+the child process environment so source and destination credentials remained
+separate and were not persisted.
+
+The pre-copy inventory exactly matched the approved Phase 5C inventory:
+
+- 7 objects
+- 787,207 bytes
+- All objects under `assets/`
+- Destination empty before copy
+
+The copy used `--ignore-existing`, `--metadata`, and
+`--metadata-set "cache-control=private, no-store"`. Seven objects were copied
+with their original relative paths. The destination inventory then contained
+exactly 7 objects totaling 787,207 bytes.
+
+Verification passed:
+
+- `rclone check --one-way --download`: 7 matching files, 0 differences
+- All destination objects retained `image/jpeg` content type
+- All destination objects returned `Cache-Control: private, no-store`
+- Signed HTTP retrieval returned 200 for all 7 objects
+- Unsigned HTTP retrieval returned 403 for all 7 objects
+- Repeat dry run reported 0 B additional transfers and 7/7 checks
+
+No source objects were deleted or modified. `database-backups/` and all
+unclassified prefixes were excluded. No database references, production
+resources, or application code were changed. Temporary migration scripts and
+credential environment configuration were removed after verification.
+
+## Phase 6B production media migration
+
+Status: PASS for the authorized production object copy. Application cutover
+was not performed.
+
+The approved source was `gwiz-prod` in `us-east-2`. The destination was the
+Railway bucket `fsxcg-media-6aiopweqp-jnc` at `https://t3.storageapi.dev`,
+using region `auto` and virtual-host addressing. Temporary underscore-based
+Rclone remotes were recreated only in the child-process environment; no
+credentials were printed or persisted.
+
+The pre-copy inventory exactly matched Phase 6A:
+
+- 45 objects
+- 9,835,014 bytes
+- Destination empty under all approved prefixes
+
+The copy used `--ignore-existing`, `--metadata`, and
+`--metadata-set "cache-control=private, no-store"`, preserving all original
+object keys. Verification passed:
+
+- Destination contained exactly 45 objects totaling 9,835,014 bytes
+- Object keys and sizes matched the AWS source
+- Content types matched the source objects
+- All destination objects had `Cache-Control: private, no-store`
+- `rclone check --one-way --download` passed for every approved prefix
+- Signed HTTP retrieval returned 200
+- Unsigned HTTP retrieval returned 403
+- Repeat dry run reported zero additional transfers
+
+The approved prefixes were `homepage/`, `service/`, `contact/`, `footer/`,
+`assets/`, `booking/`, and `events/`. `database-backups/` and unclassified
+objects were excluded. AWS source objects, database references, and ADMIN
+variables were not changed. Temporary migration code and credential
+environment configuration were removed after verification.
