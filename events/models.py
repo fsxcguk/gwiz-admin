@@ -5,11 +5,11 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q, Sum
 from django_resized import ResizedImageField
-from storages.backends.s3boto3 import S3Boto3Storage
+from django.core.files.storage import default_storage
 
 from events.upload import event_cover_upload_image_path
 
-s3_storage = S3Boto3Storage()
+media_storage = default_storage
 
 
 class Event(models.Model):
@@ -23,7 +23,7 @@ class Event(models.Model):
         upload_to=event_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True)
