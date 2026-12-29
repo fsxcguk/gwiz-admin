@@ -2,7 +2,7 @@ name: Database Backup
 
 on:
   schedule:
-    - cron: '0 2 * * *'
+    - cron: '0 2 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -26,6 +26,73 @@ jobs:
             echo "::error::Missing required GitHub Actions secret: RAILWAY_DATABASE_URL"
             exit 1
           fi
+
+      - name: Select and validate backup storage
+        shell: bash
+        env:
+          BACKUP_STORAGE_ENDPOINT_URL: ${{ vars.BACKUP_STORAGE_ENDPOINT_URL }}
+          BACKUP_STORAGE_BUCKET_NAME: ${{ vars.BACKUP_STORAGE_BUCKET_NAME }}
+          BACKUP_STORAGE_REGION: ${{ vars.BACKUP_STORAGE_REGION }}
+          BACKUP_STORAGE_ACCESS_KEY_ID: ${{ secrets.BACKUP_STORAGE_ACCESS_KEY_ID }}
+          BACKUP_STORAGE_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_STORAGE_SECRET_ACCESS_KEY }}
+          AWS_STORAGE_BUCKET_NAME: ${{ secrets.AWS_STORAGE_BUCKET_NAME }}
+          AWS_S3_REGION_NAME: ${{ secrets.AWS_S3_REGION_NAME }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+
+          railway_values=(
+            "$BACKUP_STORAGE_ENDPOINT_URL"
+            "$BACKUP_STORAGE_BUCKET_NAME"
+            "$BACKUP_STORAGE_REGION"
+            "$BACKUP_STORAGE_ACCESS_KEY_ID"
+            "$BACKUP_STORAGE_SECRET_ACCESS_KEY"
+          )
+          railway_value_count=0
+          for value in "${railway_values[@]}"; do
+            if [ -n "$value" ]; then
+              railway_value_count=$((railway_value_count + 1))
+            fi
+          done
+
+          if [ "$railway_value_count" -eq 0 ]; then
+            if [ -z "$AWS_STORAGE_BUCKET_NAME" ] || [ -z "$AWS_S3_REGION_NAME" ] || \
+               [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+              echo "::error::No Railway backup configuration supplied and legacy AWS configuration is incomplete"
+              exit 1
+            fi
+            provider="aws-legacy"
+            bucket="$AWS_STORAGE_BUCKET_NAME"
+            endpoint="default"
+            region="$AWS_S3_REGION_NAME"
+            access_key_present="true"
+            secret_key_present="true"
+          elif [ "$railway_value_count" -ne 5 ]; then
+            echo "::error::Backup Railway configuration must be complete: endpoint, bucket, region, access key and secret key are all required"
+            exit 1
+          else
+            provider="railway"
+            bucket="$BACKUP_STORAGE_BUCKET_NAME"
+            endpoint="$BACKUP_STORAGE_ENDPOINT_URL"
+            region="$BACKUP_STORAGE_REGION"
+            access_key_present="true"
+            secret_key_present="true"
+          fi
+
+          echo "Backup provider: $provider"
+          echo "Backup bucket: $bucket"
+          echo "Backup endpoint: $endpoint"
+          echo "Backup region: $region"
+          echo "Backup access key present: $access_key_present"
+          echo "Backup secret key present: $secret_key_present"
+
+          {
+            echo "provider=$provider"
+            echo "bucket=$bucket"
+            echo "endpoint=$endpoint"
+            echo "region=$region"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Install PostgreSQL 18 client
         shell: bash
@@ -51,6 +118,13 @@ jobs:
           artifact_name="fsxcg-postgres-${timestamp}"
           backup_path="${RUNNER_TEMP}/${filename}"
           s3_key="database-backups/production/${timestamp:0:4}/${timestamp:5:2}/${filename}"
+          case "$s3_key" in
+            database-backups/production/*) ;;
+            *) echo "::error::Refusing to create a backup key outside database-backups/production/"; exit 1 ;;
+          esac
+          case "$s3_key" in
+            *..*) echo "::error::Refusing a backup key containing path traversal"; exit 1 ;;
+          esac
           echo "s3_key=${s3_key}" >> "${GITHUB_OUTPUT}"
           echo "timestamp=${timestamp}" >> "${GITHUB_OUTPUT}"
           echo "filename=${filename}" >> "${GITHUB_OUTPUT}"
@@ -86,26 +160,59 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ secrets.AWS_S3_REGION_NAME }}
-
       - name: Upload backup to S3
         shell: bash
         env:
+          BACKUP_STORAGE_ENDPOINT_URL: ${{ vars.BACKUP_STORAGE_ENDPOINT_URL }}
+          BACKUP_STORAGE_BUCKET_NAME: ${{ vars.BACKUP_STORAGE_BUCKET_NAME }}
+          BACKUP_STORAGE_REGION: ${{ vars.BACKUP_STORAGE_REGION }}
+          BACKUP_STORAGE_ACCESS_KEY_ID: ${{ secrets.BACKUP_STORAGE_ACCESS_KEY_ID }}
+          BACKUP_STORAGE_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_STORAGE_SECRET_ACCESS_KEY }}
           AWS_STORAGE_BUCKET_NAME: ${{ secrets.AWS_STORAGE_BUCKET_NAME }}
+          AWS_S3_REGION_NAME: ${{ secrets.AWS_S3_REGION_NAME }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           BACKUP_PATH: ${{ steps.backup_meta.outputs.backup_path }}
           S3_KEY: ${{ steps.backup_meta.outputs.s3_key }}
         run: |
           set -euo pipefail
-          if [ -z "${AWS_STORAGE_BUCKET_NAME:-}" ]; then
-            echo "::error::Missing required GitHub Actions secret: AWS_STORAGE_BUCKET_NAME"
+          railway_values=(
+            "$BACKUP_STORAGE_ENDPOINT_URL"
+            "$BACKUP_STORAGE_BUCKET_NAME"
+            "$BACKUP_STORAGE_REGION"
+            "$BACKUP_STORAGE_ACCESS_KEY_ID"
+            "$BACKUP_STORAGE_SECRET_ACCESS_KEY"
+          )
+          railway_value_count=0
+          for value in "${railway_values[@]}"; do
+            if [ -n "$value" ]; then
+              railway_value_count=$((railway_value_count + 1))
+            fi
+          done
+
+          if [ "$railway_value_count" -eq 5 ]; then
+            export AWS_ACCESS_KEY_ID="$BACKUP_STORAGE_ACCESS_KEY_ID"
+            export AWS_SECRET_ACCESS_KEY="$BACKUP_STORAGE_SECRET_ACCESS_KEY"
+            export AWS_DEFAULT_REGION=auto
+            upload_bucket="$BACKUP_STORAGE_BUCKET_NAME"
+            upload_region="$BACKUP_STORAGE_REGION"
+            endpoint_args=(--endpoint-url "$BACKUP_STORAGE_ENDPOINT_URL")
+          elif [ "$railway_value_count" -eq 0 ]; then
+            export AWS_DEFAULT_REGION="$AWS_S3_REGION_NAME"
+            upload_bucket="$AWS_STORAGE_BUCKET_NAME"
+            upload_region="$AWS_S3_REGION_NAME"
+            endpoint_args=()
+          else
+            echo "::error::Backup Railway configuration is partial; refusing upload"
             exit 1
           fi
-          aws s3 cp "${BACKUP_PATH}" "s3://${AWS_STORAGE_BUCKET_NAME}/${S3_KEY}" --only-show-errors
+
+          case "$S3_KEY" in
+            database-backups/production/*) ;;
+            *) echo "::error::Refusing to upload outside database-backups/production/"; exit 1 ;;
+          esac
+          aws s3 cp "${BACKUP_PATH}" "s3://${upload_bucket}/${S3_KEY}" \
+            --region "$upload_region" "${endpoint_args[@]}" --only-show-errors
 
       - name: Clean up temporary dump
         if: ${{ always() }}
