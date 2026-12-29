@@ -47,8 +47,8 @@ jobs:
         run: |
           set -euo pipefail
           timestamp="$(date -u +'%Y-%m-%dT%H%M%SZ')"
-          filename="cop-postgres-${timestamp}.dump"
-          artifact_name="cop-postgres-${timestamp}"
+          filename="fsxcg-postgres-${timestamp}.dump"
+          artifact_name="fsxcg-postgres-${timestamp}"
           backup_path="${RUNNER_TEMP}/${filename}"
           s3_key="database-backups/production/${timestamp:0:4}/${timestamp:5:2}/${filename}"
           echo "s3_key=${s3_key}" >> "${GITHUB_OUTPUT}"
