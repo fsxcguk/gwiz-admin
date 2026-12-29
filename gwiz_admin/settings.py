@@ -44,17 +44,17 @@ SECRET_KEY = env("SECRET_KEY")
 DEBUG = env("ENABLE_DEBUG") == "True"
 
 ALLOWED_HOSTS = ["localhost"]
+CSRF_TRUSTED_ORIGINS = _clean_env_list(
+    env(
+        "CSRF_TRUSTED_ORIGINS",
+        default=env("CSRF_TRUSTED_ORIGIN", default=""),
+    )
+)
 if not IS_DEV:
     allowed_hosts = _clean_env_list(
         env("ALLOW_HOSTS", default=env("ALLOWED_HOST", default=""))
     )
     ALLOWED_HOSTS.extend(allowed_hosts)
-    CSRF_TRUSTED_ORIGINS = _clean_env_list(
-        env(
-            "CSRF_TRUSTED_ORIGINS",
-            default=env("CSRF_TRUSTED_ORIGIN", default=""),
-        )
-    )
 
 # Application definition
 INSTALLED_APPS = [
