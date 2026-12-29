@@ -5,9 +5,9 @@ import uuid
 from django.contrib import admin
 from django.db import models
 from django_resized import ResizedImageField
-from storages.backends.s3boto3 import S3Boto3Storage
+from django.core.files.storage import default_storage
 
-s3_storage = S3Boto3Storage()
+media_storage = default_storage
 
 
 def get_google_oauth_client_id():
@@ -46,7 +46,7 @@ class Banner(models.Model):
         "Logo",
         upload_to=homepage_logo_upload_image_path,
         quality=90,
-        storage=s3_storage,  # ✅ force S3
+        storage=media_storage,
     )
 
     img_slide_1 = ResizedImageField(
@@ -54,7 +54,7 @@ class Banner(models.Model):
         size=[1342, 768],
         upload_to=homepage_slide1_upload_image_path,
         quality=90,
-        storage=s3_storage,  # ✅ force S3
+        storage=media_storage,
     )
 
     title_slide_1 = models.TextField("Title 1")
@@ -67,7 +67,7 @@ class Banner(models.Model):
         quality=90,
         blank=True,
         null=True,
-        storage=s3_storage,  # ✅ force S3
+        storage=media_storage,
     )
 
     title_slide_2 = models.TextField("Title 2", blank=True, null=True)
@@ -80,7 +80,7 @@ class Banner(models.Model):
         quality=90,
         blank=True,
         null=True,
-        storage=s3_storage,  # ✅ already here
+        storage=media_storage,
     )
 
     title_slide_3 = models.TextField("Title 3", blank=True, null=True)
@@ -104,7 +104,7 @@ class Trainer(models.Model):
         upload_to=team_trainer_profile_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
 
     name = models.CharField("Name", max_length=255)
@@ -162,7 +162,7 @@ class AboutUs(models.Model):
         upload_to=about_us_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     homepage_display_header = models.TextField("Homepage Display Header")
     homepage_display_text = models.TextField("Homepage Display Text")
@@ -174,14 +174,14 @@ class AboutUs(models.Model):
         upload_to=about_us_homepage_upload_image1_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     about_us_homepage_image2 = ResizedImageField(
         "About Us Homepage Image 2",
         upload_to=about_us_homepage_upload_image2_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     section_display_header = models.TextField(
         "Section Display Title", blank=True, null=True
@@ -203,7 +203,7 @@ class AboutUs(models.Model):
         upload_to=about_us_section_upload_image1_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     about_us_section_image2 = ResizedImageField(
         "About Us Section Image 2",
@@ -211,7 +211,7 @@ class AboutUs(models.Model):
         upload_to=about_us_section_upload_image2_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     team = models.OneToOneField(Team, on_delete=models.CASCADE, blank=True, null=True)
     created_at = models.DateTimeField("Created at", auto_now_add=True)
@@ -246,7 +246,7 @@ class Service(models.Model):
         upload_to=service_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     name = models.CharField("name", max_length=255)
     short_description = models.TextField("Short Description")
@@ -295,7 +295,7 @@ class Contact(models.Model):
         upload_to=contact_background_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     header = models.CharField("Header", max_length=255)
@@ -340,7 +340,7 @@ class Footer(models.Model):
         upload_to=footer_logo_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     slogan = models.TextField("Slogan", blank=True, null=True)
     contact = models.OneToOneField(
@@ -378,56 +378,56 @@ class Assets(models.Model):
         upload_to=assets_login_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     personal_area_cover = ResizedImageField(
         "Personal area cover",
         upload_to=assets_personal_area_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     main_events_cover = ResizedImageField(
         "Main events cover",
         upload_to=assets_main_events_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     main_classes_cover = ResizedImageField(
         "Main classes cover",
         upload_to=assets_main_classes_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     personal_tickets_cover = ResizedImageField(
         "Personal tickets cover",
         upload_to=assets_personal_tickets_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     personal_bookings_cover = ResizedImageField(
         "Personal bookings cover",
         upload_to=assets_personal_bookings_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     contact_us_cover = ResizedImageField(
         "Contact us cover",
         upload_to=assets_contact_us_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     cancel_cover = ResizedImageField(
         "Cancel cover",
         upload_to=assets_cancel_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,
+        storage=media_storage,
     )
     created_at = models.DateTimeField("Created at", auto_now_add=True)
 

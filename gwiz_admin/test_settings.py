@@ -10,3 +10,7 @@ DATABASES = {
 PASSWORD_HASHERS = [
     "django.contrib.auth.hashers.MD5PasswordHasher",
 ]
+
+# The application uses django.utils.timezone helpers in its tests. Keep test
+# datetimes aware even though the legacy runtime setting is USE_TZ=False.
+USE_TZ = True

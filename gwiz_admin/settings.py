@@ -158,18 +158,17 @@ STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"
 # Remove bad "admin" dir, unless you have custom admin static files
 STATICFILES_DIRS = [BASE_DIR / "gwiz_admin" / "static"]
 
-# ✅ Media files (S3)
-MEDIA_URL = f"https://{env('AWS_STORAGE_BUCKET_NAME')}.s3.amazonaws.com/"
+# Media storage is selected centrally. Missing MEDIA_STORAGE_BACKEND preserves the
+# existing unsigned legacy AWS configuration and object names.
+from gwiz_admin.media_storage import build_media_storage_settings
 
-AWS_ACCESS_KEY_ID = env("AWS_ACCESS_KEY_ID")
-AWS_SECRET_ACCESS_KEY = env("AWS_SECRET_ACCESS_KEY")
-AWS_STORAGE_BUCKET_NAME = env("AWS_STORAGE_BUCKET_NAME")
-AWS_S3_REGION_NAME = env("AWS_S3_REGION_NAME")
-AWS_S3_SIGNATURE_NAME = "s3v4"
-AWS_S3_FILE_OVERWRITE = True
-AWS_DEFAULT_ACL = None
-AWS_QUERYSTRING_AUTH = False
-DEFAULT_FILE_STORAGE = "storages.backends.s3boto3.S3Boto3Storage"
+_media_storage_settings = build_media_storage_settings(os.environ, base_dir=BASE_DIR)
+STORAGES = _media_storage_settings["STORAGES"]
+MEDIA_URL = _media_storage_settings["MEDIA_URL"]
+MEDIA_ROOT = _media_storage_settings["MEDIA_ROOT"]
+MEDIA_STORAGE_BACKEND_EFFECTIVE = _media_storage_settings[
+    "MEDIA_STORAGE_BACKEND_EFFECTIVE"
+]
 
 # Security settings (safe for dev)
 SESSION_COOKIE_SECURE = False
