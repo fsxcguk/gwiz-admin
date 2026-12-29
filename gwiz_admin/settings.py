@@ -7,6 +7,26 @@ from django.urls import reverse_lazy
 
 env = environ.Env()
 
+
+def _clean_env_list(value):
+    if not value:
+        return []
+
+    if isinstance(value, str):
+        items = value.split(",")
+    else:
+        items = value
+
+    cleaned = []
+    for item in items:
+        if item is None:
+            continue
+        normalized = str(item).strip().strip("'\"").rstrip("/")
+        if normalized:
+            cleaned.append(normalized)
+    return cleaned
+
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -24,9 +44,17 @@ SECRET_KEY = env("SECRET_KEY")
 DEBUG = env("ENABLE_DEBUG") == "True"
 
 ALLOWED_HOSTS = ["localhost"]
+CSRF_TRUSTED_ORIGINS = _clean_env_list(
+    env(
+        "CSRF_TRUSTED_ORIGINS",
+        default=env("CSRF_TRUSTED_ORIGIN", default=""),
+    )
+)
 if not IS_DEV:
-    ALLOWED_HOSTS.extend(env.list("ALLOW_HOSTS", default=[]))
-    CSRF_TRUSTED_ORIGINS = [env("CSRF_TRUSTED_ORIGIN")]
+    allowed_hosts = _clean_env_list(
+        env("ALLOW_HOSTS", default=env("ALLOWED_HOST", default=""))
+    )
+    ALLOWED_HOSTS.extend(allowed_hosts)
 
 # Application definition
 INSTALLED_APPS = [
@@ -45,6 +73,8 @@ INSTALLED_APPS = [
     "accounts",
     "booking",
     "events",
+    "attendance",
+    "core",
     "drf_spectacular",
     "drf_spectacular_sidecar",
 ]
@@ -128,18 +158,17 @@ STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"
 # Remove bad "admin" dir, unless you have custom admin static files
 STATICFILES_DIRS = [BASE_DIR / "gwiz_admin" / "static"]
 
-# ✅ Media files (S3)
-MEDIA_URL = f"https://{env('AWS_STORAGE_BUCKET_NAME')}.s3.amazonaws.com/"
+# Media storage is selected centrally. Missing MEDIA_STORAGE_BACKEND preserves the
+# existing unsigned legacy AWS configuration and object names.
+from gwiz_admin.media_storage import build_media_storage_settings
 
-AWS_ACCESS_KEY_ID = env("AWS_ACCESS_KEY_ID")
-AWS_SECRET_ACCESS_KEY = env("AWS_SECRET_ACCESS_KEY")
-AWS_STORAGE_BUCKET_NAME = env("AWS_STORAGE_BUCKET_NAME")
-AWS_S3_REGION_NAME = env("AWS_S3_REGION_NAME")
-AWS_S3_SIGNATURE_NAME = "s3v4"
-AWS_S3_FILE_OVERWRITE = True
-AWS_DEFAULT_ACL = None
-AWS_QUERYSTRING_AUTH = False
-DEFAULT_FILE_STORAGE = "storages.backends.s3boto3.S3Boto3Storage"
+_media_storage_settings = build_media_storage_settings(os.environ, base_dir=BASE_DIR)
+STORAGES = _media_storage_settings["STORAGES"]
+MEDIA_URL = _media_storage_settings["MEDIA_URL"]
+MEDIA_ROOT = _media_storage_settings["MEDIA_ROOT"]
+MEDIA_STORAGE_BACKEND_EFFECTIVE = _media_storage_settings[
+    "MEDIA_STORAGE_BACKEND_EFFECTIVE"
+]
 
 # Security settings (safe for dev)
 SESSION_COOKIE_SECURE = False
@@ -153,7 +182,11 @@ DATE_FORMAT = "d-m-Y"
 DATE_INPUT_FORMATS = ["%d-%m-%Y"]
 X_FRAME_OPTIONS = "SAMEORIGIN"
 XS_SHARING_ALLOWED_METHODS = ["POST", "GET", "OPTIONS", "PUT", "DELETE"]
-CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS")
+CORS_ALLOWED_ORIGINS = _clean_env_list(env("CORS_ALLOWED_ORIGINS", default=""))
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^http://localhost(:\d+)?$",
+    r"^http://127\.0\.0\.1(:\d+)?$",
+]
 
 
 ADMIN_STATIC_BASE = f"{STATIC_URL}admin/"

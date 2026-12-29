@@ -3,6 +3,9 @@ from django.urls import path
 from .views import (
     ActiveFitnessClassListView,
     AllUpcomingSessionsView,
+    BookingAttendanceSearchView,
+    BookingCheckInView,
+    BookingRevertCheckInView,
     BookSessionView,
     CancelBookingView,
     FitnessClassDetailView,
@@ -15,6 +18,7 @@ from .views import (
     MembershipPurchaseView,
     MyBookingsListView,
     MyMembershipView,
+    SessionAttendeeListView,
     StripeWebhookView,
     UpcomingClassSessionListView,
 )
@@ -57,9 +61,34 @@ urlpatterns = [
         name="book-session",
     ),
     path(
+        "sessions/<uuid:session_id>/attendees/",
+        SessionAttendeeListView.as_view(),
+        name="session-attendees",
+    ),
+    path(
         "bookings/<uuid:booking_id>/cancel/",
         CancelBookingView.as_view(),
         name="cancel-booking",
+    ),
+    path(
+        "bookings/<uuid:booking_id>/check-in/",
+        BookingCheckInView.as_view(),
+        name="booking-check-in",
+    ),
+    path(
+        "bookings/<uuid:booking_id>/revert-check-in/",
+        BookingRevertCheckInView.as_view(),
+        name="booking-revert-check-in",
+    ),
+    path(
+        "bookings/search/",
+        BookingAttendanceSearchView.as_view(),
+        name="booking-search",
+    ),
+    path(
+        "sessions/<uuid:session_id>/bookings/search/",
+        BookingAttendanceSearchView.as_view(),
+        name="booking-search-scoped",
     ),
     path(
         "my-bookings/",

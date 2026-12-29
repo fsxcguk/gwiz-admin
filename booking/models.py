@@ -5,13 +5,13 @@ from django.db import models
 from django.db.models import Q  # make sure this import exists at the top
 from django.utils import timezone
 from django_resized import ResizedImageField
-from storages.backends.s3boto3 import S3Boto3Storage
+from django.core.files.storage import default_storage
 
 from booking.upload import fitness_class_cover_upload_image_path
 from gwiz_admin import settings
 from homepage.models import Trainer
 
-s3_storage = S3Boto3Storage()
+media_storage = default_storage
 
 BOOKING_PAYMENT_COUNTED = ("included", "paid")
 
@@ -35,7 +35,7 @@ class FitnessClass(models.Model):
         upload_to=fitness_class_cover_upload_image_path,
         null=True,
         blank=True,
-        storage=s3_storage,  # S3 like the homepage app
+        storage=media_storage,
     )
     name = models.CharField(max_length=255)
     description = models.TextField()
@@ -282,11 +282,27 @@ class Booking(models.Model):
         null=True,
         help_text="Stripe PaymentIntent ID for PAYG bookings.",
     )
+    check_in_token = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
 
     attendance_status = models.CharField(
         max_length=20,
         choices=ATTENDANCE_CHOICES,
         default=ATTENDANCE_UNKNOWN,
+    )
+    checked_in_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+    checked_in_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="checked_in_bookings",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
     )
 
     created_at = models.DateTimeField(auto_now_add=True)

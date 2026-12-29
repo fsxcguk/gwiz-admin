@@ -1,5 +1,6 @@
 import datetime
 import logging
+import uuid
 
 import stripe
 from django.conf import settings
@@ -11,10 +12,19 @@ from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import generics, status
 from rest_framework.exceptions import NotFound
 from rest_framework.generics import RetrieveAPIView
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from attendance.pagination import AttendancePagination
+from attendance.serializers import BookingAttendanceSerializer
+from attendance.services import (
+    AlreadyCheckedIn,
+    CheckInNotAllowed,
+    NotCheckedIn,
+    check_in_booking,
+    revert_booking_check_in,
+)
 from booking.email_utils import send_booking_confirmation_email
 from booking.serializer import (
     BookingSerializer,
@@ -39,6 +49,23 @@ from .models import (
 from .tokens import generate_cancel_token, verify_cancel_token
 
 logger = logging.getLogger(__name__)
+
+
+def _attendance_payload(request):
+    return {
+        "source": request.data.get("source") or "manual",
+        "notes": request.data.get("notes") or "",
+    }
+
+
+def _attendance_error_response(exc):
+    if isinstance(exc, AlreadyCheckedIn):
+        return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+    if isinstance(exc, NotCheckedIn):
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    if isinstance(exc, CheckInNotAllowed):
+        return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 def _cancel_existing_active_memberships(user) -> None:
@@ -532,6 +559,92 @@ class MyBookingsListView(generics.ListAPIView):
             qs = qs.filter(class_session__date__gte=today)
 
         return qs
+
+
+class BookingCheckInView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminUser]
+
+    def post(self, request, booking_id):
+        booking = Booking.objects.filter(pk=booking_id).first()
+        if not booking:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        try:
+            check_in_booking(
+                booking,
+                actor=request.user,
+                **_attendance_payload(request),
+            )
+        except (AlreadyCheckedIn, CheckInNotAllowed, NotCheckedIn) as exc:
+            return _attendance_error_response(exc)
+
+        return Response(
+            {"id": str(booking.id), "checked_in_at": booking.checked_in_at},
+            status=status.HTTP_200_OK,
+        )
+
+
+class BookingRevertCheckInView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminUser]
+
+    def post(self, request, booking_id):
+        booking = Booking.objects.filter(pk=booking_id).first()
+        if not booking:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        try:
+            revert_booking_check_in(
+                booking,
+                actor=request.user,
+                **_attendance_payload(request),
+            )
+        except (AlreadyCheckedIn, CheckInNotAllowed, NotCheckedIn) as exc:
+            return _attendance_error_response(exc)
+
+        return Response(
+            {"id": str(booking.id), "checked_in_at": None},
+            status=status.HTTP_200_OK,
+        )
+
+
+class SessionAttendeeListView(generics.ListAPIView):
+    permission_classes = [IsAuthenticated, IsAdminUser]
+    serializer_class = BookingAttendanceSerializer
+    pagination_class = AttendancePagination
+
+    def get_queryset(self):
+        return (
+            Booking.objects.filter(class_session_id=self.kwargs["session_id"])
+            .select_related("user")
+            .order_by("-created_at")
+        )
+
+
+class BookingAttendanceSearchView(generics.ListAPIView):
+    permission_classes = [IsAuthenticated, IsAdminUser]
+    serializer_class = BookingAttendanceSerializer
+    pagination_class = AttendancePagination
+
+    def get_queryset(self):
+        q = (self.request.query_params.get("q") or "").strip()
+        if not q:
+            return Booking.objects.none()
+
+        queryset = Booking.objects.select_related("user").order_by("-created_at")
+        session_id = self.kwargs.get("session_id")
+        if session_id:
+            queryset = queryset.filter(class_session_id=session_id)
+        filters = Q(user__email__icontains=q) | Q(guest_email__icontains=q)
+
+        try:
+            booking_id = uuid.UUID(q)
+        except ValueError:
+            booking_id = None
+
+        if booking_id is not None:
+            filters |= Q(id=booking_id)
+
+        return queryset.filter(filters)
 
 
 @extend_schema(

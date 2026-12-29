@@ -1,5 +1,6 @@
 import datetime
 import logging
+import uuid
 
 import stripe
 from django.conf import settings
@@ -9,10 +10,19 @@ from django.db.models import Q
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import generics, status
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from attendance.pagination import AttendancePagination
+from attendance.serializers import TicketAttendanceSerializer
+from attendance.services import (
+    AlreadyCheckedIn,
+    CheckInNotAllowed,
+    NotCheckedIn,
+    check_in_ticket,
+    revert_ticket_check_in,
+)
 from booking import membership
 from booking.tokens import generate_cancel_token, verify_cancel_token
 
@@ -20,6 +30,7 @@ from . import payments
 from .email_utils import send_ticket_cancellation_email, send_ticket_confirmation_email
 from .models import Event, EventTicket
 from .serializer import (
+    EventListSerializer,
     EventSerializer,
     EventTicketSerializer,
     PurchaseRequestSerializer,
@@ -28,12 +39,29 @@ from .serializer import (
 logger = logging.getLogger(__name__)
 
 
+def _attendance_payload(request):
+    return {
+        "source": request.data.get("source") or "manual",
+        "notes": request.data.get("notes") or "",
+    }
+
+
+def _attendance_error_response(exc):
+    if isinstance(exc, AlreadyCheckedIn):
+        return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+    if isinstance(exc, NotCheckedIn):
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    if isinstance(exc, CheckInNotAllowed):
+        return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+
 class UpcomingEventListView(generics.ListAPIView):
     """
     Public list of active, not-sold-out events. Defaults to upcoming only.
     """
 
-    serializer_class = EventSerializer
+    serializer_class = EventListSerializer
     permission_classes = [AllowAny]
 
     def get_queryset(self):
@@ -53,7 +81,7 @@ class ActiveEventListView(generics.ListAPIView):
     Public list of all active events (no date filter).
     """
 
-    serializer_class = EventSerializer
+    serializer_class = EventListSerializer
     permission_classes = [AllowAny]
 
     def get_queryset(self):
@@ -311,6 +339,88 @@ class CancelTicketView(APIView):
         data = serializer.data
         data["cancellation_email_sent"] = cancel_email_sent
         return Response(data, status=status.HTTP_200_OK)
+
+
+class TicketCheckInView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminUser]
+
+    def post(self, request, ticket_id):
+        ticket = EventTicket.objects.filter(id=ticket_id).first()
+        if not ticket:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        try:
+            check_in_ticket(ticket, actor=request.user, **_attendance_payload(request))
+        except (AlreadyCheckedIn, CheckInNotAllowed, NotCheckedIn) as exc:
+            return _attendance_error_response(exc)
+
+        return Response(
+            {"id": str(ticket.id), "checked_in_at": ticket.checked_in_at},
+            status=status.HTTP_200_OK,
+        )
+
+
+class TicketRevertCheckInView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminUser]
+
+    def post(self, request, ticket_id):
+        ticket = EventTicket.objects.filter(id=ticket_id).first()
+        if not ticket:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        try:
+            revert_ticket_check_in(
+                ticket,
+                actor=request.user,
+                **_attendance_payload(request),
+            )
+        except (AlreadyCheckedIn, CheckInNotAllowed, NotCheckedIn) as exc:
+            return _attendance_error_response(exc)
+
+        return Response(
+            {"id": str(ticket.id), "checked_in_at": None},
+            status=status.HTTP_200_OK,
+        )
+
+
+class EventAttendeeListView(generics.ListAPIView):
+    permission_classes = [IsAuthenticated, IsAdminUser]
+    serializer_class = TicketAttendanceSerializer
+    pagination_class = AttendancePagination
+
+    def get_queryset(self):
+        return (
+            EventTicket.objects.filter(event_id=self.kwargs["event_id"])
+            .select_related("user")
+            .order_by("-created_at")
+        )
+
+
+class TicketAttendanceSearchView(generics.ListAPIView):
+    permission_classes = [IsAuthenticated, IsAdminUser]
+    serializer_class = TicketAttendanceSerializer
+    pagination_class = AttendancePagination
+
+    def get_queryset(self):
+        q = (self.request.query_params.get("q") or "").strip()
+        if not q:
+            return EventTicket.objects.none()
+
+        queryset = EventTicket.objects.select_related("user").order_by("-created_at")
+        event_id = self.kwargs.get("event_id")
+        if event_id:
+            queryset = queryset.filter(event_id=event_id)
+        filters = Q(user__email__icontains=q) | Q(guest_email__icontains=q)
+
+        try:
+            ticket_id = uuid.UUID(q)
+        except ValueError:
+            ticket_id = None
+
+        if ticket_id is not None:
+            filters |= Q(id=ticket_id)
+
+        return queryset.filter(filters)
 
 
 @extend_schema(
